@@ -48,7 +48,11 @@ if ($parsedAreas.Count -gt 0) {
 }
 
 if ($WriteWorkflowTo) {
-  $caller = @'
+  $pinnedSha = (& gh api repos/ookla-ariel-ride/.github/git/ref/heads/main --jq '.object.sha').Trim()
+  if ($LASTEXITCODE -ne 0 -or $pinnedSha -notmatch '^[0-9a-f]{40}$') {
+    throw "Failed to resolve 40-char commit SHA for ookla-ariel-ride/.github main branch."
+  }
+  $caller = @"
 name: Triage
 
 on:
@@ -62,19 +66,19 @@ permissions:
   issues: write
 
 concurrency:
-  group: triage-${{ github.repository }}
+  group: triage-`${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   triage:
-    uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@main
+    uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@$pinnedSha # main
     with:
-      issue_number: ${{ format('{0}', github.event.issue.number || '') }}
-'@
+      issue_number: `${{ format('{0}', github.event.issue.number || '') }}
+"@
   $parent = Split-Path -Parent $WriteWorkflowTo
   if ($parent -and -not (Test-Path -LiteralPath $parent)) {
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
   }
   Set-Content -LiteralPath $WriteWorkflowTo -Value $caller -Encoding UTF8 -NoNewline
-  Write-Host "Wrote caller workflow to $WriteWorkflowTo."
+  Write-Host "Wrote SHA-pinned caller workflow ($pinnedSha) to $WriteWorkflowTo."
 }

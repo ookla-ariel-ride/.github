@@ -73,8 +73,13 @@ if [ "$area_count" -gt 0 ]; then
 fi
 
 if [ -n "$WORKFLOW_OUT" ]; then
+  pinned_sha="$(gh api repos/ookla-ariel-ride/.github/git/ref/heads/main --jq '.object.sha' | tr -d '\r\n')"
+  if ! printf '%s' "$pinned_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+    echo "Error: failed to resolve 40-char commit SHA for ookla-ariel-ride/.github main branch." >&2
+    exit 1
+  fi
   mkdir -p "$(dirname "$WORKFLOW_OUT")"
-  cat > "$WORKFLOW_OUT" <<'EOF'
+  cat > "$WORKFLOW_OUT" <<EOF
 name: Triage
 
 on:
@@ -88,14 +93,14 @@ permissions:
   issues: write
 
 concurrency:
-  group: triage-${{ github.repository }}
+  group: triage-\${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   triage:
-    uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@main
+    uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@${pinned_sha} # main
     with:
-      issue_number: ${{ format('{0}', github.event.issue.number || '') }}
+      issue_number: \${{ format('{0}', github.event.issue.number || '') }}
 EOF
-  echo "Wrote caller workflow to ${WORKFLOW_OUT}."
+  echo "Wrote SHA-pinned caller workflow (${pinned_sha}) to ${WORKFLOW_OUT}."
 fi
