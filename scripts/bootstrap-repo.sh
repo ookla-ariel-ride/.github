@@ -84,7 +84,7 @@ name: Triage
 
 on:
   issues:
-    types: [opened, reopened, labeled, unlabeled]
+    types: [opened, reopened, labeled, unlabeled, milestoned, demilestoned]
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:

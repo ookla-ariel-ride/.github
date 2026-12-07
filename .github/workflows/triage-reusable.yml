@@ -16,7 +16,7 @@ jobs:
   mark:
     runs-on: ubuntu-latest
     steps:
-      - name: Mark open issues missing priority or effort labels
+      - name: Mark open issues missing priority, effort, or active milestone
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,17 +28,28 @@ jobs:
           ensure_triage_label() {
             gh label create "triage: needed" -R "$REPO" \
               --color ededed \
-              --description "Not rated yet (missing priority: or effort: label)" \
+              --description "Not rated yet (missing priority:, effort:, or milestone)" \
               --force >/dev/null
           }
 
-          labels_of() {
-            gh issue view "$1" -R "$REPO" --json labels --jq '.labels[].name'
+          open_milestone_count="$(gh api "/repos/${REPO}/milestones?state=open&per_page=1" --jq 'length')"
+          REQUIRE_MILESTONE=0
+          if [ "${open_milestone_count:-0}" -gt 0 ]; then
+            REQUIRE_MILESTONE=1
+          fi
+
+          issue_meta() {
+            gh issue view "$1" -R "$REPO" --json state,milestone,labels
           }
 
           needs_change() {
             local labels="$1"
-            if printf '%s\n' "$labels" | grep -q '^priority: ' && printf '%s\n' "$labels" | grep -q '^effort: '; then
+            local has_milestone="$2"
+            local missing_ms=0
+            if [ "$REQUIRE_MILESTONE" -eq 1 ] && [ "$has_milestone" != "true" ]; then
+              missing_ms=1
+            fi
+            if [ "$missing_ms" -eq 0 ] && printf '%s\n' "$labels" | grep -q '^priority: ' && printf '%s\n' "$labels" | grep -q '^effort: '; then
               if printf '%s\n' "$labels" | grep -Fxq -- 'triage: needed'; then
                 printf 'remove'
                 return 0
@@ -53,8 +64,9 @@ jobs:
           apply_action() {
             local num="$1"
             local labels="$2"
+            local has_milestone="$3"
             local action
-            action="$(needs_change "$labels")"
+            action="$(needs_change "$labels" "$has_milestone")"
             if [ "$action" = "remove" ]; then
               gh issue edit "$num" -R "$REPO" --remove-label 'triage: needed'
             elif [ "$action" = "add" ]; then
@@ -64,30 +76,32 @@ jobs:
           }
 
           if [ -n "${ISSUE_NUMBER:-}" ]; then
-            state="$(gh issue view "$ISSUE_NUMBER" -R "$REPO" --json state --jq .state)"
+            meta="$(issue_meta "$ISSUE_NUMBER")"
+            state="$(printf '%s' "$meta" | jq -r '.state')"
             [ "$state" = "OPEN" ] || exit 0
-            labels="$(labels_of "$ISSUE_NUMBER")"
-            apply_action "$ISSUE_NUMBER" "$labels"
+            labels="$(printf '%s' "$meta" | jq -r '.labels[].name')"
+            has_ms="$(printf '%s' "$meta" | jq -r '.milestone != null')"
+            apply_action "$ISSUE_NUMBER" "$labels" "$has_ms"
           else
-            # Fetch all open issues (excluding PRs) with labels via paginated REST API
-            # to avoid exceeding GraphQL rate limits and --limit 1000 truncation.
             tmp_issues="$(mktemp)"
             trap 'rm -f "$tmp_issues"' EXIT
             gh api --paginate "/repos/${REPO}/issues?state=open&per_page=100" \
-              --jq '.[] | select(.pull_request == null) | {number, labels: [.labels[].name]} | @json' \
+              --jq '.[] | select(.pull_request == null) | {number, has_ms: (.milestone != null), labels: [.labels[].name]} | @json' \
               > "$tmp_issues"
 
             while IFS= read -r row; do
               [ -n "$row" ] || continue
               num="$(printf '%s' "$row" | jq -r '.number')"
               cached_labels="$(printf '%s' "$row" | jq -r '.labels[]')"
-              action="$(needs_change "$cached_labels")"
+              cached_ms="$(printf '%s' "$row" | jq -r '.has_ms')"
+              action="$(needs_change "$cached_labels" "$cached_ms")"
               if [ "$action" != "none" ]; then
-                # Re-read live state/labels before mutating to prevent stale sweep overwrites.
-                live_state="$(gh issue view "$num" -R "$REPO" --json state --jq .state)"
+                live_meta="$(issue_meta "$num")"
+                live_state="$(printf '%s' "$live_meta" | jq -r '.state')"
                 [ "$live_state" = "OPEN" ] || continue
-                live_labels="$(labels_of "$num")"
-                apply_action "$num" "$live_labels"
+                live_labels="$(printf '%s' "$live_meta" | jq -r '.labels[].name')"
+                live_ms="$(printf '%s' "$live_meta" | jq -r '.milestone != null')"
+                apply_action "$num" "$live_labels" "$live_ms"
               fi
             done < "$tmp_issues"
           fi
