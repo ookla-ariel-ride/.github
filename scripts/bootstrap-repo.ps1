@@ -57,7 +57,7 @@ name: Triage
 
 on:
   issues:
-    types: [opened, reopened, labeled, unlabeled, milestoned, demilestoned]
+    types: [opened, reopened, closed, labeled, unlabeled, milestoned, demilestoned]
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -66,7 +66,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: triage-`${{ github.repository }}
+  group: triage-`${{ github.repository }}-`${{ github.event.issue.number || github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -74,6 +74,7 @@ jobs:
     uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@$pinnedSha # main
     with:
       issue_number: `${{ format('{0}', github.event.issue.number || '') }}
+      event_action: `${{ github.event.action || '' }}
 "@
   $parent = Split-Path -Parent $WriteWorkflowTo
   if ($parent -and -not (Test-Path -LiteralPath $parent)) {

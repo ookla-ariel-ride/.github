@@ -84,7 +84,7 @@ name: Triage
 
 on:
   issues:
-    types: [opened, reopened, labeled, unlabeled, milestoned, demilestoned]
+    types: [opened, reopened, closed, labeled, unlabeled, milestoned, demilestoned]
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -93,7 +93,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: triage-\${{ github.repository }}
+  group: triage-\${{ github.repository }}-\${{ github.event.issue.number || github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -101,6 +101,7 @@ jobs:
     uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@${pinned_sha} # main
     with:
       issue_number: \${{ format('{0}', github.event.issue.number || '') }}
+      event_action: \${{ github.event.action || '' }}
 EOF
   echo "Wrote SHA-pinned caller workflow (${pinned_sha}) to ${WORKFLOW_OUT}."
 fi
