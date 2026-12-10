@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { redactPersonalPaths, parseOptionalCommentId } from './issue-hygiene.mjs';
+import { redactPersonalPaths, parseOptionalCommentId, detectMaliciousSpamComment } from './issue-hygiene.mjs';
 
 export const GITHUB_API_BASE = 'https://api.github.com';
 export const GITHUB_MODELS_ENDPOINT = 'https://models.github.ai/inference/chat/completions';
@@ -253,8 +253,10 @@ export function selectMilestone({
   const releaseCandidates = open
     .filter((m) => String(m.title || '').trim().toLowerCase() !== 'backlog')
     .sort((a, b) => {
-      const aDue = a.due_on ? Date.parse(a.due_on) : Number.POSITIVE_INFINITY;
-      const bDue = b.due_on ? Date.parse(b.due_on) : Number.POSITIVE_INFINITY;
+      const aParsed = a.due_on ? Date.parse(a.due_on) : Number.POSITIVE_INFINITY;
+      const bParsed = b.due_on ? Date.parse(b.due_on) : Number.POSITIVE_INFINITY;
+      const aDue = Number.isFinite(aParsed) ? aParsed : Number.POSITIVE_INFINITY;
+      const bDue = Number.isFinite(bParsed) ? bParsed : Number.POSITIVE_INFINITY;
       if (aDue !== bDue) return aDue - bDue;
       return Number(a.number) - Number(b.number);
     });
@@ -411,9 +413,29 @@ function stripJsonFence(raw) {
   return fence ? fence[1].trim() : trimmed;
 }
 
+/**
+ * Sanitize untrusted model-generated free text before publishing as `github-actions[bot]`:
+ * - Drops any field matching `detectMaliciousSpamComment` (prompt-injection lure defense)
+ * - Strips Markdown images/links, bare HTTP(S) URLs, HTML tags, and backticks
+ * - Defuses `@mentions` with a zero-width space (`@\u200b`) so the bot cannot ping users/teams
+ */
 function cleanShortText(val, maxLen = 500) {
   if (typeof val !== 'string') return '';
-  return val.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  const collapsed = val.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '';
+  if (detectMaliciousSpamComment(collapsed)) return '';
+  let sanitized = collapsed
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/gi, '[url removed]')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/`+/g, '')
+    .replace(/(^|[\s([{"'])@([a-z0-9])/gi, '$1@\u200b$2')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+  if (detectMaliciousSpamComment(sanitized)) return '';
+  return sanitized;
 }
 
 /**
@@ -503,15 +525,22 @@ export function formatTriageComment({
   ];
 
   if (triage.summary) {
-    lines.push('', `**Summary:** ${triage.summary}`);
+    const safeSummary = cleanShortText(triage.summary, 500);
+    if (safeSummary) lines.push('', `**Summary:** ${safeSummary}`);
   }
   if (triage.rootCauseHint) {
-    lines.push('', `**Root-cause hint:** ${triage.rootCauseHint}`);
+    const safeHint = cleanShortText(triage.rootCauseHint, 500);
+    if (safeHint) lines.push('', `**Root-cause hint:** ${safeHint}`);
   }
   if (Array.isArray(triage.acceptanceCriteria) && triage.acceptanceCriteria.length > 0) {
-    lines.push('', '**Suggested acceptance criteria:**');
-    for (const criterion of triage.acceptanceCriteria) {
-      lines.push(`- [ ] ${criterion}`);
+    const safeCriteria = triage.acceptanceCriteria
+      .map((criterion) => cleanShortText(criterion, 240))
+      .filter(Boolean);
+    if (safeCriteria.length > 0) {
+      lines.push('', '**Suggested acceptance criteria:**');
+      for (const criterion of safeCriteria) {
+        lines.push(`- [ ] ${criterion}`);
+      }
     }
   }
   if (milestone && milestone.title) {
@@ -708,11 +737,12 @@ export async function runCli() {
     return;
   }
 
-  const [{ items: labelsRaw }, { items: openMilestonesRaw }, { items: allComments }] = await Promise.all([
-    ghFetchPaginated(token, `/repos/${repo}/labels?per_page=100`),
-    ghFetchPaginated(token, `/repos/${repo}/milestones?state=open&per_page=100`),
-    ghFetchPaginated(token, `/repos/${repo}/issues/${issueNumber}/comments?per_page=100`),
-  ]);
+  const [{ items: labelsRaw }, { items: openMilestonesRaw }, { items: allComments, truncated: commentsTruncated }] =
+    await Promise.all([
+      ghFetchPaginated(token, `/repos/${repo}/labels?per_page=100`),
+      ghFetchPaginated(token, `/repos/${repo}/milestones?state=open&per_page=100`),
+      ghFetchPaginated(token, `/repos/${repo}/issues/${issueNumber}/comments?per_page=100`),
+    ]);
 
   const repoLabels = labelsRaw.map((l) => l.name);
   const redactedTitle = redactPersonalPaths(String(issue.title || '')).text;
@@ -749,19 +779,20 @@ export async function runCli() {
     triggerMode,
   });
 
+  // Add new labels before removing stale ones so a transient POST failure never strips exclusive labels
+  if (toAdd.length > 0) {
+    await ghFetch(token, `${issuePath}/labels`, {
+      method: 'POST',
+      body: { labels: toAdd },
+    });
+  }
+
   for (const oldLabel of toRemove) {
     try {
       await ghFetch(token, `${issuePath}/labels/${encodeURIComponent(oldLabel)}`, { method: 'DELETE' });
     } catch (err) {
       if (err?.status !== 404) throw err;
     }
-  }
-
-  if (toAdd.length > 0) {
-    await ghFetch(token, `${issuePath}/labels`, {
-      method: 'POST',
-      body: { labels: toAdd },
-    });
   }
 
   const effectiveType = finalLabels.find((l) => l.startsWith('type: ')) || triage.type;
@@ -838,6 +869,8 @@ export async function runCli() {
         body: { body: commentBody },
       });
     }
+  } else if (commentsTruncated) {
+    console.log(`[ai-triage] Comment pagination reached limit on #${issueNumber}; skipping new comment to avoid duplicates.`);
   } else {
     await ghFetch(token, `/repos/${repo}/issues/${issueNumber}/comments`, {
       method: 'POST',

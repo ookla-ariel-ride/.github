@@ -390,7 +390,7 @@ const LOLBIN_RULES = [
 const SHELL_PIPE_EXEC_RE =
   /\b(?:curl|wget)\b[^\r\n]{0,300}\|\s*(?:[^\r\n|]{0,120}\|\s*)*(?:(?:\/usr\/bin\/|\/bin\/)?(?:sh|bash|zsh|dash|ksh|python[23]?|perl))\b/i;
 const SHELL_OBFUSCATION_RE =
-  /\bbase64\b[^\r\n|;]{0,40}(?:-d|-D|--decode)\b|\bb64decode\b|\beval\b|(?:\\x[0-9a-f]{2}){3,}|\bprintf\b[^\r\n]{0,120}(?:\\x[0-9a-f]{2}|%[0-9]*[sxo])|\bxxd\s+-r\b/i;
+  /\bbase64\b[^\r\n|;]{0,40}(?:-d|-D|--decode)\b|\bb64decode\b|\|\s*(?:(?:\/usr\/bin\/|\/bin\/)?(?:sh|bash|zsh|dash|ksh))\b[^\r\n;&|]{0,40}\beval\b|(?:\\x[0-9a-f]{2}){3,}|\bprintf\b[^\r\n]{0,120}\\x[0-9a-f]{2}|\bxxd\s+-r\b/i;
 
 /**
  * Returns true when a comment author is an untrusted non-maintainer (and not `github-actions[bot]`).
@@ -417,7 +417,7 @@ export function detectMaliciousSpamComment(body) {
   const lines = body.split(/\r?\n/);
 
   // 1. PowerShell iex/Invoke-Expression combined with format-string/base64/char obfuscation,
-  //    hidden-window evasion, or raw-IP download-and-execute staging
+  //    hidden-window evasion, or raw-IP download-and-execute staging on the same line
   for (const line of lines) {
     if (PS_IEX_RE.test(line) && PS_FORMAT_OBF_RE.test(line)) {
       return { matched: true, reason: 'PowerShell iex format-string obfuscation lure' };
@@ -425,14 +425,6 @@ export function detectMaliciousSpamComment(body) {
     if (PS_IEX_RE.test(line) && PS_DOWNLOAD_RE.test(line) && PS_OBF_OR_EVASION_RE.test(line)) {
       return { matched: true, reason: 'PowerShell obfuscated/stealth download-and-execute (iex) lure' };
     }
-  }
-  if (
-    PS_IEX_RE.test(body) &&
-    PS_DOWNLOAD_RE.test(body) &&
-    PS_OBF_OR_EVASION_RE.test(body) &&
-    (/\b(?:iex|Invoke-Expression)\b\s*(?:\$|\()/i.test(body) || /\|\s*(?:iex|Invoke-Expression)\b/i.test(body))
-  ) {
-    return { matched: true, reason: 'PowerShell multi-line obfuscated/stealth download-and-execute (iex) lure' };
   }
 
   // 2. PowerShell / pwsh encoded command with base64 blob (>= 24 chars)
